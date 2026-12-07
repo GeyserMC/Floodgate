@@ -31,6 +31,7 @@ import com.mojang.authlib.properties.PropertyMap;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -38,6 +39,7 @@ import java.util.concurrent.TimeUnit;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
+import org.checkerframework.checker.nullness.qual.Nullable;
 import org.geysermc.floodgate.SpigotPlugin;
 import org.geysermc.floodgate.api.event.skin.SkinApplyEvent;
 import org.geysermc.floodgate.skin.SkinDataImpl;
@@ -120,6 +122,152 @@ public final class SpigotVersionSpecificMethods {
         return ReflectionUtils.castedInvoke(spigot, OLD_GET_LOCALE);
     }
 
+    public void executeForPlayer(Player player, Runnable runnable) {
+        if (ClassNames.IS_FOLIA) {
+            if (Bukkit.isOwnedByCurrentRegion(player)) {
+                runnable.run();
+            } else {
+                player.getScheduler().execute(plugin, runnable, null, 0);
+            }
+            return;
+        }
+        if (Bukkit.isPrimaryThread()) {
+            runnable.run();
+        } else {
+            plugin.getServer().getScheduler().runTask(plugin, runnable);
+        }
+    }
+
+    /**
+     * Refreshes the target player's skin for all online viewers.
+     * Must be invoked on the target player's owning thread (region thread on Folia, main thread on Spigot/Paper).
+     */
+    public void refreshSkinForViewers(Player target) {
+        if (!target.isOnline()) {
+            return;
+        }
+
+        if (!ClassNames.IS_FOLIA) {
+            for (Player viewer : Bukkit.getOnlinePlayers()) {
+                if (!viewer.equals(target) && viewer.canSee(target)) {
+                    hideAndShowPlayer0(viewer, target);
+                }
+            }
+            return;
+        }
+
+        Object targetHandle = ReflectionUtils.invoke(target, ClassNames.GET_ENTITY_HUMAN_METHOD);
+        if (targetHandle != null
+                && ClassNames.SERVER_PLAYER_SENT_LIST_PACKET != null
+                && !ReflectionUtils.getBooleanValue(targetHandle, ClassNames.SERVER_PLAYER_SENT_LIST_PACKET)) {
+            // The player has not been broadcast to online players yet; the initial PlayerInfo packet
+            // will already carry the updated GameProfile.
+            return;
+        }
+
+        // Snapshot immutable PlayerInfo refresh packets on the target's owning region thread so
+        // cross-region viewers can update their tablist/client profile cache without cross-region reads.
+        PlayerInfoRefreshPackets refreshPackets = createCrossRegionPlayerInfoPackets(target, targetHandle);
+
+        for (Player viewer : Bukkit.getOnlinePlayers()) {
+            if (viewer.equals(target)) {
+                continue;
+            }
+            viewer.getScheduler().execute(plugin, () -> {
+                if (!viewer.isOnline()
+                        || !target.isOnline()
+                        || !Bukkit.isOwnedByCurrentRegion(viewer)
+                        || !viewer.canSee(target)) {
+                    return;
+                }
+                if (Bukkit.isOwnedByCurrentRegion(target)) {
+                    hideAndShowPlayer0(viewer, target);
+                    return;
+                }
+                if (refreshPackets != null) {
+                    sendCrossRegionPlayerInfo(viewer, target, refreshPackets);
+                }
+            }, null, 0);
+        }
+    }
+
+    @Nullable
+    private PlayerInfoRefreshPackets createCrossRegionPlayerInfoPackets(Player target, @Nullable Object targetHandle) {
+        if (targetHandle == null
+                || ClassNames.SERVER_PLAYER_CONNECTION == null
+                || ClassNames.SEND_PACKET_METHOD == null
+                || ClassNames.PLAYER_INFO_REMOVE_CONSTRUCTOR == null) {
+            return null;
+        }
+
+        Object removePacket = ReflectionUtils.newInstance(
+                ClassNames.PLAYER_INFO_REMOVE_CONSTRUCTOR,
+                Collections.singletonList(target.getUniqueId())
+        );
+        if (removePacket == null) {
+            return null;
+        }
+
+        Object listedUpdatePacket;
+        Object unlistedUpdatePacket = null;
+        if (ClassNames.PLAYER_INFO_UPDATE_SINGLE_METHOD != null) {
+            listedUpdatePacket = ReflectionUtils.invoke(
+                    null, ClassNames.PLAYER_INFO_UPDATE_SINGLE_METHOD, targetHandle, true
+            );
+            unlistedUpdatePacket = ReflectionUtils.invoke(
+                    null, ClassNames.PLAYER_INFO_UPDATE_SINGLE_METHOD, targetHandle, false
+            );
+        } else if (ClassNames.PLAYER_INFO_UPDATE_COLLECTION_METHOD != null) {
+            listedUpdatePacket = ReflectionUtils.invoke(
+                    null,
+                    ClassNames.PLAYER_INFO_UPDATE_COLLECTION_METHOD,
+                    Collections.singletonList(targetHandle)
+            );
+        } else {
+            return null;
+        }
+
+        if (listedUpdatePacket == null) {
+            return null;
+        }
+        return new PlayerInfoRefreshPackets(removePacket, listedUpdatePacket, unlistedUpdatePacket);
+    }
+
+    private void sendCrossRegionPlayerInfo(
+            Player viewer,
+            Player target,
+            PlayerInfoRefreshPackets packets
+    ) {
+        Object viewerHandle = ReflectionUtils.invoke(viewer, ClassNames.GET_ENTITY_HUMAN_METHOD);
+        if (viewerHandle == null) {
+            return;
+        }
+        if (ClassNames.SERVER_PLAYER_SENT_LIST_PACKET != null
+                && !ReflectionUtils.getBooleanValue(viewerHandle, ClassNames.SERVER_PLAYER_SENT_LIST_PACKET)) {
+            return;
+        }
+        Object connection = ReflectionUtils.getValue(viewerHandle, ClassNames.SERVER_PLAYER_CONNECTION);
+        if (connection == null) {
+            return;
+        }
+
+        boolean listed = isListed(viewer, target);
+        Object updatePacket = listed || packets.unlistedUpdatePacket == null
+                ? packets.listedUpdatePacket
+                : packets.unlistedUpdatePacket;
+
+        ReflectionUtils.invoke(connection, ClassNames.SEND_PACKET_METHOD, packets.removePacket);
+        ReflectionUtils.invoke(connection, ClassNames.SEND_PACKET_METHOD, updatePacket);
+    }
+
+    private boolean isListed(Player viewer, Player target) {
+        if (ClassNames.PLAYER_IS_LISTED_METHOD == null) {
+            return true;
+        }
+        Boolean listed = ReflectionUtils.castedInvoke(viewer, ClassNames.PLAYER_IS_LISTED_METHOD, target);
+        return listed == null || listed;
+    }
+
     public void hideAndShowPlayer(Player on, Player target) {
         // In Folia we don't have to schedule this as there is no concept of a single main thread.
         // Instead, we have to schedule the task per player.
@@ -138,6 +286,22 @@ public final class SpigotVersionSpecificMethods {
             return;
         }
         hideAndShowPlayer0(on, target);
+    }
+
+    private static final class PlayerInfoRefreshPackets {
+        private final Object removePacket;
+        private final Object listedUpdatePacket;
+        @Nullable private final Object unlistedUpdatePacket;
+
+        private PlayerInfoRefreshPackets(
+                Object removePacket,
+                Object listedUpdatePacket,
+                @Nullable Object unlistedUpdatePacket
+        ) {
+            this.removePacket = removePacket;
+            this.listedUpdatePacket = listedUpdatePacket;
+            this.unlistedUpdatePacket = unlistedUpdatePacket;
+        }
     }
 
     public SkinApplyEvent.SkinData currentSkin(GameProfile profile) {
