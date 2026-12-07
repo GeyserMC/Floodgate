@@ -45,10 +45,13 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.net.SocketAddress;
+import java.util.Collection;
+import java.util.List;
 import java.util.function.BooleanSupplier;
 import javax.annotation.CheckForNull;
 import org.bukkit.Bukkit;
 import org.bukkit.OfflinePlayer;
+import org.bukkit.entity.Player;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 @SuppressWarnings("PMD.SystemPrintln")
@@ -82,6 +85,13 @@ public class ClassNames {
 
     @Nullable public static final Method GET_ENTITY_HUMAN_METHOD;
     @Nullable public static final Field GAME_PROFILE_FIELD;
+    @Nullable public static final Field SERVER_PLAYER_CONNECTION;
+    @Nullable public static final Field SERVER_PLAYER_SENT_LIST_PACKET;
+    @Nullable public static final Method SEND_PACKET_METHOD;
+    @Nullable public static final Constructor<?> PLAYER_INFO_REMOVE_CONSTRUCTOR;
+    @Nullable public static final Method PLAYER_INFO_UPDATE_SINGLE_METHOD;
+    @Nullable public static final Method PLAYER_INFO_UPDATE_COLLECTION_METHOD;
+    @Nullable public static final Method PLAYER_IS_LISTED_METHOD;
 
     public static final Method LOGIN_DISCONNECT;
     public static final Method NETWORK_EXCEPTION_CAUGHT;
@@ -341,6 +351,57 @@ public class ClassNames {
         IS_FOLIA = ReflectionUtils.getClassSilently(
                 "io.papermc.paper.threadedregions.RegionizedServer"
         ) != null;
+
+        if (IS_FOLIA) {
+            Class<?> serverPlayerClass = getClassOrFallbackSilently(
+                    "net.minecraft.server.level.ServerPlayer",
+                    "net.minecraft.server.level.EntityPlayer"
+            );
+            Class<?> packetListenerImplClass = getClassOrFallbackSilently(
+                    "net.minecraft.server.network.ServerGamePacketListenerImpl",
+                    "net.minecraft.server.network.PlayerConnection"
+            );
+            Class<?> packetClass = getClassSilently("net.minecraft.network.protocol.Packet");
+            Class<?> playerInfoRemoveClass = getClassSilently(
+                    "net.minecraft.network.protocol.game.ClientboundPlayerInfoRemovePacket"
+            );
+            Class<?> playerInfoUpdateClass = getClassSilently(
+                    "net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket"
+            );
+
+            SERVER_PLAYER_CONNECTION = serverPlayerClass != null && packetListenerImplClass != null
+                    ? getFieldOfType(serverPlayerClass, packetListenerImplClass)
+                    : null;
+            SERVER_PLAYER_SENT_LIST_PACKET = serverPlayerClass != null
+                    ? getField(serverPlayerClass, "sentListPacket")
+                    : null;
+            SEND_PACKET_METHOD = packetListenerImplClass != null && packetClass != null
+                    ? getMethod(packetListenerImplClass, "send", "a", packetClass)
+                    : null;
+            PLAYER_INFO_REMOVE_CONSTRUCTOR = playerInfoRemoveClass != null
+                    ? ReflectionUtils.getConstructor(playerInfoRemoveClass, false, List.class)
+                    : null;
+            PLAYER_INFO_UPDATE_SINGLE_METHOD = playerInfoUpdateClass != null && serverPlayerClass != null
+                    ? getMethod(
+                            playerInfoUpdateClass,
+                            "createSinglePlayerInitializing",
+                            serverPlayerClass,
+                            boolean.class
+                    )
+                    : null;
+            PLAYER_INFO_UPDATE_COLLECTION_METHOD = playerInfoUpdateClass != null
+                    ? getMethod(playerInfoUpdateClass, "createPlayerInitializing", "a", Collection.class)
+                    : null;
+            PLAYER_IS_LISTED_METHOD = getMethod(Player.class, "isListed", Player.class);
+        } else {
+            SERVER_PLAYER_CONNECTION = null;
+            SERVER_PLAYER_SENT_LIST_PACKET = null;
+            SEND_PACKET_METHOD = null;
+            PLAYER_INFO_REMOVE_CONSTRUCTOR = null;
+            PLAYER_INFO_UPDATE_SINGLE_METHOD = null;
+            PLAYER_INFO_UPDATE_COLLECTION_METHOD = null;
+            PLAYER_IS_LISTED_METHOD = null;
+        }
 
         if (!IS_PRE_1_20_2) {
             // PacketHandshakingInSetProtocol is now a record
