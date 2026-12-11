@@ -28,6 +28,8 @@ package org.geysermc.floodgate.addon.data;
 import com.google.common.collect.Queues;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
+import io.netty.util.ReferenceCountUtil;
+import java.util.NoSuchElementException;
 import java.util.Queue;
 
 /**
@@ -56,11 +58,21 @@ public class PacketBlocker extends ChannelInboundHandlerAdapter {
     public void disable() {
         blockPackets = false;
 
+        boolean active = ctx != null && ctx.channel().isActive();
         Object packet;
         while ((packet = packetQueue.poll()) != null) {
-            ctx.fireChannelRead(packet);
+            if (active) {
+                ctx.fireChannelRead(packet);
+            } else {
+                ReferenceCountUtil.release(packet);
+            }
         }
-        ctx.pipeline().remove(this);
+        if (ctx != null && ctx.pipeline().context(this) != null) {
+            try {
+                ctx.pipeline().remove(this);
+            } catch (NoSuchElementException ignored) {
+            }
+        }
     }
 
     public boolean enabled() {
@@ -79,5 +91,15 @@ public class PacketBlocker extends ChannelInboundHandlerAdapter {
     @Override
     public void handlerAdded(ChannelHandlerContext ctx) {
         this.ctx = ctx;
+    }
+
+    @Override
+    public void handlerRemoved(ChannelHandlerContext ctx) {
+        blockPackets = false;
+
+        Object packet;
+        while ((packet = packetQueue.poll()) != null) {
+            ReferenceCountUtil.release(packet);
+        }
     }
 }
