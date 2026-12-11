@@ -30,7 +30,9 @@ import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.util.AttributeKey;
+import io.netty.util.ReferenceCountUtil;
 import java.net.InetSocketAddress;
+import java.util.NoSuchElementException;
 import java.util.Queue;
 import lombok.RequiredArgsConstructor;
 import org.geysermc.floodgate.api.handshake.HandshakeData;
@@ -92,6 +94,10 @@ public abstract class CommonDataHandler extends ChannelInboundHandlerAdapter {
         handshakeHandler
                 .handle(channel, separation.floodgateData(), separation.hostnameRemainder())
                 .thenApply(result -> {
+                    if (!channel.isActive()) {
+                        return true;
+                    }
+
                     HandshakeData handshakeData = result.getHandshakeData();
 
                     // we'll change the IP address to the real IP of the client very early on
@@ -126,12 +132,27 @@ public abstract class CommonDataHandler extends ChannelInboundHandlerAdapter {
                     if (error != null) {
                         error.printStackTrace();
                     }
-                    disablePacketQueue(shouldRemove);
+                    disablePacketQueue(shouldRemove == null || shouldRemove);
                     return shouldRemove;
                 });
     }
 
     protected void disablePacketQueue(boolean removeSelf) {
+        if (!ctx.channel().isActive()) {
+            if (handshakePacket != null) {
+                ReferenceCountUtil.release(handshakePacket);
+            }
+            Object queuedPacket;
+            while ((queuedPacket = packetQueue.poll()) != null) {
+                ReferenceCountUtil.release(queuedPacket);
+            }
+            if (removeSelf) {
+                removeSelf();
+            }
+            blocker.disable();
+            return;
+        }
+
         if (handshakePacket != null && shouldCallFireRead(handshakePacket)) {
             ctx.fireChannelRead(handshakePacket);
         }
@@ -149,7 +170,12 @@ public abstract class CommonDataHandler extends ChannelInboundHandlerAdapter {
     }
 
     protected void removeSelf() {
-        ctx.pipeline().remove(this);
+        if (ctx.pipeline().context(this) != null) {
+            try {
+                ctx.pipeline().remove(this);
+            } catch (NoSuchElementException ignored) {
+            }
+        }
     }
 
     protected final void setKickMessage(String message) {
