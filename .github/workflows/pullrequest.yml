@@ -15,7 +15,10 @@ jobs:
       - name: Setup Gradle
         uses: GeyserMC/actions/setup-gradle-composite@master
         with:
-          setup-java_java-version: 17
+          # ubuntu-latest no longer includes Java 8, which the build needs as a toolchain
+          setup-java_java-version: |
+            8
+            17
 
       - name: Build Floodgate
         run: ./gradlew build
