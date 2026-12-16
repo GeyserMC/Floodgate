@@ -27,7 +27,9 @@ package org.geysermc.floodgate.link;
 
 import com.google.inject.Inject;
 import com.google.inject.Key;
+import com.google.inject.name.Named;
 import com.google.inject.name.Names;
+import java.nio.file.Path;
 import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
@@ -65,6 +67,11 @@ public abstract class CommonPlayerLink implements PlayerLink {
 
     @Inject
     private InjectorHolder injectorHolder;
+
+    @Inject
+    @Named("dataDirectory")
+    @Getter(AccessLevel.PROTECTED)
+    private Path dataDirectory;
 
     @Inject
     private void init(FloodgateConfig config) {
