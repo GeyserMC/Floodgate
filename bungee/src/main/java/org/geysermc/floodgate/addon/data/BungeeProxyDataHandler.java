@@ -66,11 +66,19 @@ public class BungeeProxyDataHandler extends CommonDataHandler {
     @Override
     protected void setNewIp(Channel channel, InetSocketAddress newIp) {
         HandlerBoss handlerBoss = ctx.pipeline().get(HandlerBoss.class);
+        if (handlerBoss == null) {
+            return;
+        }
         // InitialHandler extends PacketHandler and implements PendingConnection
         InitialHandler connection = ReflectionUtils.getCastedValue(handlerBoss, HANDLER);
+        if (connection == null) {
+            return;
+        }
 
         ChannelWrapper channelWrapper = ReflectionUtils.getCastedValue(connection, CHANNEL_WRAPPER);
-        channelWrapper.setRemoteAddress(newIp);
+        if (channelWrapper != null) {
+            channelWrapper.setRemoteAddress(newIp);
+        }
     }
 
     @Override

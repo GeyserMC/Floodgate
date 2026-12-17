@@ -114,7 +114,10 @@ public final class VelocityProxyDataHandler extends CommonDataHandler {
 
     @Override
     protected void setNewIp(Channel channel, InetSocketAddress newIp) {
-        setValue(channel.pipeline().get("handler"), REMOTE_ADDRESS, newIp);
+        Object minecraftConnection = channel.pipeline().get("handler");
+        if (minecraftConnection != null) {
+            setValue(minecraftConnection, REMOTE_ADDRESS, newIp);
+        }
     }
 
     @Override
@@ -149,6 +152,9 @@ public final class VelocityProxyDataHandler extends CommonDataHandler {
         // at this point we know that forceKeyAuthentication is enabled
         if (SERVER_LOGIN_PACKET.isInstance(packet)) {
             Object minecraftConnection = ctx.pipeline().get("handler");
+            if (minecraftConnection == null) {
+                return true;
+            }
             Object sessionHandler = invoke(minecraftConnection, GET_SESSION_HANDLER);
             if (!INITIAL_LOGIN_SESSION_HANDLER.isInstance(sessionHandler)) {
                 logger.error("Expected player's session handler to be InitialLoginSessionHandler");
