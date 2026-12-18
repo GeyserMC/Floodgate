@@ -30,9 +30,11 @@ import com.google.inject.Singleton;
 import com.mojang.authlib.GameProfile;
 import com.mojang.authlib.properties.Property;
 import com.mojang.authlib.properties.PropertyMap;
+import java.util.Objects;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.geysermc.floodgate.api.FloodgateApi;
 import org.geysermc.floodgate.api.event.skin.SkinApplyEvent;
 import org.geysermc.floodgate.api.event.skin.SkinApplyEvent.SkinData;
 import org.geysermc.floodgate.api.player.FloodgatePlayer;
@@ -45,6 +47,7 @@ import org.geysermc.floodgate.util.SpigotVersionSpecificMethods;
 
 @Singleton
 public final class SpigotSkinApplier implements SkinApplier {
+    @Inject private FloodgateApi api;
     @Inject private SpigotVersionSpecificMethods versionSpecificMethods;
     @Inject private EventBus eventBus;
 
@@ -54,6 +57,10 @@ public final class SpigotSkinApplier implements SkinApplier {
     }
 
     private void applySkin0(FloodgatePlayer floodgatePlayer, SkinData skinData, boolean internal, boolean firstTry) {
+        if (api.getPlayer(floodgatePlayer.getCorrectUniqueId()) != floodgatePlayer) {
+            return;
+        }
+
         Player player = Bukkit.getPlayer(floodgatePlayer.getCorrectUniqueId());
 
         // player is probably not logged in yet
@@ -64,6 +71,22 @@ public final class SpigotSkinApplier implements SkinApplier {
                         10 * 20
                 );
             }
+            return;
+        }
+
+        versionSpecificMethods.executeForPlayer(
+                player,
+                () -> applySkinOnOwner(player, floodgatePlayer, skinData, internal)
+        );
+    }
+
+    private void applySkinOnOwner(
+            Player player,
+            FloodgatePlayer floodgatePlayer,
+            SkinData skinData,
+            boolean internal
+    ) {
+        if (!player.isOnline() || api.getPlayer(floodgatePlayer.getCorrectUniqueId()) != floodgatePlayer) {
             return;
         }
 
@@ -86,20 +109,25 @@ public final class SpigotSkinApplier implements SkinApplier {
             return;
         }
 
-        if (ClassNames.GAME_PROFILE_FIELD != null) {
-            replaceSkin(player, profile, event.newSkin());
-        } else {
-            // We're on a version with mutable GameProfiles
-            replaceSkinOld(profile.getProperties(), event.newSkin());
+        SkinData newSkin = event.newSkin();
+        if (sameSkin(currentSkin, newSkin)) {
+            return;
         }
 
-        versionSpecificMethods.maybeSchedule(() -> {
-            for (Player p : Bukkit.getOnlinePlayers()) {
-                if (!p.equals(player) && p.canSee(player)) {
-                    versionSpecificMethods.hideAndShowPlayer(p, player);
-                }
-            }
-        });
+        if (ClassNames.GAME_PROFILE_FIELD != null) {
+            replaceSkin(player, profile, newSkin);
+        } else {
+            // We're on a version with mutable GameProfiles
+            replaceSkinOld(profile.getProperties(), newSkin);
+        }
+
+        versionSpecificMethods.refreshSkinForViewers(player);
+    }
+
+    private boolean sameSkin(SkinData currentSkin, SkinData newSkin) {
+        return currentSkin != null
+                && Objects.equals(currentSkin.value(), newSkin.value())
+                && Objects.equals(currentSkin.signature(), newSkin.signature());
     }
 
     private void replaceSkin(Player player, GameProfile oldProfile, SkinData skinData) {
