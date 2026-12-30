@@ -39,6 +39,7 @@ import io.netty.buffer.ByteBufUtil;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.SimpleChannelInboundHandler;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import org.jetbrains.annotations.NotNull;
 
@@ -58,6 +59,7 @@ public class LocalChannelInboundHandler extends SimpleChannelInboundHandler<Byte
     private final BedrockAdmissionCoordinator admissionCoordinator;
     private final AtomicLong backendToTunnelPackets = new AtomicLong();
     private final AtomicLong backendToTunnelBytes = new AtomicLong();
+    private final AtomicBoolean tunnelStreamClosed = new AtomicBoolean();
     private TunnelConn tunnelConn;
 
     public LocalChannelInboundHandler(
@@ -208,6 +210,14 @@ public class LocalChannelInboundHandler extends SimpleChannelInboundHandler<Byte
                     + "not retrying the dial", playerName(), sessionId(), httpStatus);
             super.onClose();
         }
+
+        @Override
+        public void onClose() {
+            // Records that the tunnel stream closed before the local backend channel did, so
+            // channelInactive can tell a tunnel-initiated close from a local one.
+            tunnelStreamClosed.set(true);
+            super.onClose();
+        }
     }
 
     @Override
@@ -223,13 +233,16 @@ public class LocalChannelInboundHandler extends SimpleChannelInboundHandler<Byte
     @Override
     public void channelInactive(@NotNull ChannelHandlerContext ctx) throws Exception {
         TunnelConn activeTunnelConn = context.getTunnelConn().get();
-        if (logger.isDebug()) {
-            logger.info("Connect local backend channel inactive player={} session={} local={} remote={} "
-                            + "backendToTunnelPackets={} backendToTunnelBytes={} tunnelOpened={}",
-                    playerName(), sessionId(), ctx.channel().localAddress(), ctx.channel().remoteAddress(),
-                    backendToTunnelPackets.get(), backendToTunnelBytes.get(),
-                    activeTunnelConn != null && activeTunnelConn.opened());
-        }
+        // Always logged at INFO: the local backend channel going inactive is the observer-visible
+        // end of a session (silent for bedrock-principal-v2, whose disconnect_name is skipped) and
+        // tunnelStreamClosed separates a tunnel/edge-initiated close (true) from a local channel
+        // that went inactive on its own first (false).
+        logger.info("Connect local backend channel inactive player={} session={} local={} remote={} "
+                        + "backendToTunnelPackets={} backendToTunnelBytes={} tunnelOpened={} "
+                        + "tunnelStreamClosed={}",
+                playerName(), sessionId(), ctx.channel().localAddress(), ctx.channel().remoteAddress(),
+                backendToTunnelPackets.get(), backendToTunnelBytes.get(),
+                activeTunnelConn != null && activeTunnelConn.opened(), tunnelStreamClosed.get());
         onChannelClosed(context, api, logger, admissionCoordinator);
         super.channelInactive(ctx);
     }
