@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.2](https://github.com/minekube/connect-java/compare/0.16.1...0.16.2) (2026-12-30)
+
+
+### Bug Fixes
+
+* **core:** log local backend channel close at INFO with tunnel-stream ordering ([#198](https://github.com/minekube/connect-java/issues/198)) ([12ff758](https://github.com/minekube/connect-java/commit/12ff75863ba722521301368bd397314f80c7279c))
+
 ## [0.16.1](https://github.com/minekube/connect-java/compare/0.16.0...0.16.1) (2026-12-24)
 
 
