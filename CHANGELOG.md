@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.3](https://github.com/minekube/connect-java/compare/0.16.2...0.16.3) (2026-12-30)
+
+
+### Bug Fixes
+
+* **core:** make local backend channel close diagnostic race-free ([#200](https://github.com/minekube/connect-java/issues/200)) ([c4e0217](https://github.com/minekube/connect-java/commit/c4e02174555d9542567b7753115329826217c5bb))
+
 ## [0.16.2](https://github.com/minekube/connect-java/compare/0.16.1...0.16.2) (2026-12-30)
 
 
