@@ -39,7 +39,6 @@ import io.netty.buffer.ByteBufUtil;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.SimpleChannelInboundHandler;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import org.jetbrains.annotations.NotNull;
 
@@ -52,6 +51,12 @@ public class LocalChannelInboundHandler extends SimpleChannelInboundHandler<Byte
             .setMessage("session is no longer available at the tunnel service")
             .build();
 
+    // Bounded close initiators, valid in the channelInactive diagnostic.
+    static final String CLOSE_INITIATOR_TUNNEL_STREAM = "tunnel_stream";
+    static final String CLOSE_INITIATOR_TUNNEL_REFUSED = "tunnel_refused";
+    static final String CLOSE_INITIATOR_LOCAL_EXCEPTION = "local_exception";
+    static final String CLOSE_INITIATOR_LOCAL_CHANNEL = "local_channel";
+
     private final Context context;
     private final ConnectLogger logger;
     private final Tunneler tunneler;
@@ -59,7 +64,6 @@ public class LocalChannelInboundHandler extends SimpleChannelInboundHandler<Byte
     private final BedrockAdmissionCoordinator admissionCoordinator;
     private final AtomicLong backendToTunnelPackets = new AtomicLong();
     private final AtomicLong backendToTunnelBytes = new AtomicLong();
-    private final AtomicBoolean tunnelStreamClosed = new AtomicBoolean();
     private TunnelConn tunnelConn;
 
     public LocalChannelInboundHandler(
@@ -98,6 +102,10 @@ public class LocalChannelInboundHandler extends SimpleChannelInboundHandler<Byte
         // Surround with try-catch to prevent exceptions when server shutdown and classes are unloaded before
         // we could use them.
         try {
+            // The Paper-facing (child) channel's closeFuture listener runs on another event loop
+            // than channelInactive; record the initiator and snapshot opened() before clearing
+            // the reference so a listener-first race cannot invert the diagnostic.
+            context.noteClose(CLOSE_INITIATOR_LOCAL_CHANNEL);
             TunnelConn tunnelConn = context.getTunnelConn().getAndSet(null);
             if (tunnelConn != null) {
                 tunnelConn.close();
@@ -138,6 +146,7 @@ public class LocalChannelInboundHandler extends SimpleChannelInboundHandler<Byte
 
     @Override
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) throws Exception {
+        context.noteClose(CLOSE_INITIATOR_LOCAL_EXCEPTION);
         logger.warn("Connect local backend channel exception player={} session={} local={} remote={} "
                         + "backendToTunnelPackets={} backendToTunnelBytes={} cause={}",
                 playerName(), sessionId(), ctx.channel().localAddress(), ctx.channel().remoteAddress(),
@@ -181,6 +190,7 @@ public class LocalChannelInboundHandler extends SimpleChannelInboundHandler<Byte
             // The tunnel service already gave up on this session (its pending entry was released
             // and is never re-armed), so the dial could only be answered with "not found" again.
             // Reject locally with a player-safe status instead of leaving the player hanging.
+            context.noteClose(CLOSE_INITIATOR_TUNNEL_REFUSED);
             logger.info("Skipping tunnel dial for player={} session={} because the tunnel service "
                             + "already abandoned the session",
                     playerName(), sessionId());
@@ -204,6 +214,7 @@ public class LocalChannelInboundHandler extends SimpleChannelInboundHandler<Byte
 
         @Override
         public void onSessionAbandoned(int httpStatus) {
+            context.noteClose(CLOSE_INITIATOR_TUNNEL_REFUSED);
             tunneler.dialGuard().abandon(sessionId());
             rejectProposal(context, SESSION_ABANDONED_STATUS);
             logger.info("Tunnel service no longer knows player={} session={} (status={}); "
@@ -213,9 +224,9 @@ public class LocalChannelInboundHandler extends SimpleChannelInboundHandler<Byte
 
         @Override
         public void onClose() {
-            // Records that the tunnel stream closed before the local backend channel did, so
-            // channelInactive can tell a tunnel-initiated close from a local one.
-            tunnelStreamClosed.set(true);
+            // First-wins: records that the tunnel stream was the cause of the close, with an
+            // opened() snapshot taken before any close path clears context.tunnelConn.
+            context.noteClose(CLOSE_INITIATOR_TUNNEL_STREAM);
             super.onClose();
         }
     }
@@ -232,17 +243,21 @@ public class LocalChannelInboundHandler extends SimpleChannelInboundHandler<Byte
 
     @Override
     public void channelInactive(@NotNull ChannelHandlerContext ctx) throws Exception {
-        TunnelConn activeTunnelConn = context.getTunnelConn().get();
+        // Record a local initiator if none was recorded first (tunnel stream close, tunnel
+        // refusal, exception) so the diagnostic is decided by the first cause, not by whichever
+        // event loop logs first.
+        context.noteClose(CLOSE_INITIATOR_LOCAL_CHANNEL);
         // Always logged at INFO: the local backend channel going inactive is the observer-visible
-        // end of a session (silent for bedrock-principal-v2, whose disconnect_name is skipped) and
-        // tunnelStreamClosed separates a tunnel/edge-initiated close (true) from a local channel
-        // that went inactive on its own first (false).
+        // end of a session (silent for bedrock-principal-v2, whose disconnect_name is skipped).
+        // closeInitiator names the first cause; tunnelOpened is snapshotted at that moment and
+        // tunnelStreamClosed is derived from the initiator, so a closeFuture listener racing
+        // channelInactive cannot turn a local close into tunnelStreamClosed=true/tunnelOpened=false.
         logger.info("Connect local backend channel inactive player={} session={} local={} remote={} "
                         + "backendToTunnelPackets={} backendToTunnelBytes={} tunnelOpened={} "
-                        + "tunnelStreamClosed={}",
+                        + "tunnelStreamClosed={} closeInitiator={}",
                 playerName(), sessionId(), ctx.channel().localAddress(), ctx.channel().remoteAddress(),
                 backendToTunnelPackets.get(), backendToTunnelBytes.get(),
-                activeTunnelConn != null && activeTunnelConn.opened(), tunnelStreamClosed.get());
+                context.tunnelOpenedAtClose(), context.tunnelStreamClosedFirst(), context.closeInitiator());
         onChannelClosed(context, api, logger, admissionCoordinator);
         super.channelInactive(ctx);
     }

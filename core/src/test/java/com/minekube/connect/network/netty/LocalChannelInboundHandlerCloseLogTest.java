@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -47,6 +48,8 @@ class LocalChannelInboundHandlerCloseLogTest {
     private final RecordingLogger logger = new RecordingLogger();
     private final AtomicReference<TunnelConn.Handler> tunnelHandler = new AtomicReference<>();
     private final List<Status> rejections = new CopyOnWriteArrayList<>();
+    private LocalSession.Context context;
+    private SimpleConnectApi api;
 
     @Test
     void localChannelCloseBeforeTunnelStreamCloseIsLoggedAtInfoByDefault() throws Exception {
@@ -88,6 +91,40 @@ class LocalChannelInboundHandlerCloseLogTest {
             String line = lines.get(lines.size() - 1);
             assertTrue(line.contains("tunnelOpened=true"), line);
             assertTrue(line.contains("tunnelStreamClosed=true"), line);
+            assertTrue(line.contains("closeInitiator=tunnel_stream"), line);
+        } finally {
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    /**
+     * Reporter shape on connect-spigot 0.16.2 (session dcqi0sb4tijs2b7qhqjg): the local backend
+     * channel line printed {@code tunnelOpened=false tunnelStreamClosed=true} for a session whose
+     * tunnel had in fact opened and carried 53 packets. The Paper-facing (child) channel's
+     * closeFuture listener (AddonManagerAddon → SpigotDataAddon.onChannelClosed) runs on a
+     * different event loop than this handler's {@code channelInactive}: when the listener wins
+     * the race it clears {@code context.tunnelConn} and closing the tunnel latches
+     * {@code tunnelStreamClosed} before {@code channelInactive} logs, inverting both fields for a
+     * local-side close. The close diagnostic must record the first initiator and snapshot
+     * {@code opened()} before the tunnel reference is cleared.
+     */
+    @Test
+    void localCloseWhoseCloseFutureClearsTunnelConnFirstStillReportsTunnelOpened() throws Exception {
+        EmbeddedChannel channel = startSession();
+        try {
+            // Child channel closes first; its closeFuture listener calls onChannelClosed before
+            // this channel's channelInactive runs (the race that produced the reporter's line).
+            LocalChannelInboundHandler.onChannelClosed(context, api, logger);
+            channel.close();
+            channel.runPendingTasks();
+
+            List<String> lines = logger.matching("Connect local backend channel inactive");
+            assertFalse(lines.isEmpty(),
+                    "local backend channel close must be logged at INFO without debug: " + logger.all());
+            String line = lines.get(lines.size() - 1);
+            assertTrue(line.contains("tunnelOpened=true"), line);
+            assertTrue(line.contains("tunnelStreamClosed=false"), line);
+            assertTrue(line.contains("closeInitiator=local_channel"), line);
         } finally {
             channel.finishAndReleaseAll();
         }
@@ -107,7 +144,7 @@ class LocalChannelInboundHandlerCloseLogTest {
                 SessionProtocol.class,
                 BedrockAdmissionCoordinator.AdmissionToken.class);
         constructor.setAccessible(true);
-        LocalSession.Context context = constructor.newInstance(
+        context = constructor.newInstance(
                 player,
                 new InetSocketAddress("198.51.100.7", 0),
                 proposal,
@@ -118,13 +155,21 @@ class LocalChannelInboundHandlerCloseLogTest {
 
         TunnelConn tunnelConn = mock(TunnelConn.class);
         when(tunnelConn.opened()).thenReturn(true);
+        doAnswer(invocation -> {
+            // WebSocketTunnelTransport.TunnelConn.close() synchronously runs handlerOnClose().
+            TunnelConn.Handler handler = tunnelHandler.get();
+            if (handler != null) {
+                handler.onClose();
+            }
+            return null;
+        }).when(tunnelConn).close();
         Tunneler tunneler = mock(Tunneler.class);
         when(tunneler.tunnel(any(Session.class), any(TunnelConn.Handler.class))).thenAnswer(invocation -> {
             tunnelHandler.set(invocation.getArgument(1));
             return tunnelConn;
         });
 
-        SimpleConnectApi api = new SimpleConnectApi(logger);
+        api = new SimpleConnectApi(logger);
         assertFalse(logger.isDebug(), "this test asserts the default (non-debug) logging path");
         return new EmbeddedChannel(
                 new LocalChannelInboundHandler(context, logger, tunneler, api, null));

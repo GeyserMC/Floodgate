@@ -274,6 +274,42 @@ public final class LocalSession {
         final com.minekube.connect.bedrock.BedrockAdmissionCoordinator.AdmissionToken admissionToken;
 
         AtomicReference<TunnelConn> tunnelConn = new AtomicReference<>(null);
+
+        /**
+         * First close cause recorded for this session, and whether the tunnel had ever opened
+         * at that moment. Snapshotted by {@link #noteClose(String)} before any close path clears
+         * {@link #tunnelConn}, so the diagnostic does not depend on which event loop wins.
+         */
+        @Getter(lombok.AccessLevel.NONE)
+        private final AtomicReference<String> closeInitiator = new AtomicReference<>();
+
+        @Getter(lombok.AccessLevel.NONE)
+        private final AtomicBoolean tunnelOpenedAtClose = new AtomicBoolean();
+
+        /**
+         * Records the first close cause. Idempotent: the first caller wins because it is the
+         * cause, later close paths (e.g. a closeFuture listener racing channelInactive) observe
+         * an already-closing session.
+         */
+        void noteClose(String initiator) {
+            if (closeInitiator.compareAndSet(null, initiator)) {
+                TunnelConn tunnelConn = this.tunnelConn.get();
+                tunnelOpenedAtClose.set(tunnelConn != null && tunnelConn.opened());
+            }
+        }
+
+        String closeInitiator() {
+            String initiator = closeInitiator.get();
+            return initiator != null ? initiator : LocalChannelInboundHandler.CLOSE_INITIATOR_LOCAL_CHANNEL;
+        }
+
+        boolean tunnelOpenedAtClose() {
+            return tunnelOpenedAtClose.get();
+        }
+
+        boolean tunnelStreamClosedFirst() {
+            return closeInitiator().startsWith("tunnel_");
+        }
     }
 
     private static InetSocketAddress createAddress(String addr) {
