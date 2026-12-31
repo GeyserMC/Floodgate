@@ -249,15 +249,17 @@ public class LocalChannelInboundHandler extends SimpleChannelInboundHandler<Byte
         context.noteClose(CLOSE_INITIATOR_LOCAL_CHANNEL);
         // Always logged at INFO: the local backend channel going inactive is the observer-visible
         // end of a session (silent for bedrock-principal-v2, whose disconnect_name is skipped).
+        // closedBy names the server or plugin code behind a local_channel close.
         // closeInitiator names the first cause; tunnelOpened is snapshotted at that moment and
         // tunnelStreamClosed is derived from the initiator, so a closeFuture listener racing
         // channelInactive cannot turn a local close into tunnelStreamClosed=true/tunnelOpened=false.
         logger.info("Connect local backend channel inactive player={} session={} local={} remote={} "
                         + "backendToTunnelPackets={} backendToTunnelBytes={} tunnelOpened={} "
-                        + "tunnelStreamClosed={} closeInitiator={}",
+                        + "tunnelStreamClosed={} closeInitiator={} closedBy={}",
                 playerName(), sessionId(), ctx.channel().localAddress(), ctx.channel().remoteAddress(),
                 backendToTunnelPackets.get(), backendToTunnelBytes.get(),
-                context.tunnelOpenedAtClose(), context.tunnelStreamClosedFirst(), context.closeInitiator());
+                context.tunnelOpenedAtClose(), context.tunnelStreamClosedFirst(), context.closeInitiator(),
+                CLOSE_INITIATOR_LOCAL_CHANNEL.equals(context.closeInitiator()) ? context.closeCaller() : "-");
         onChannelClosed(context, api, logger, admissionCoordinator);
         super.channelInactive(ctx);
     }

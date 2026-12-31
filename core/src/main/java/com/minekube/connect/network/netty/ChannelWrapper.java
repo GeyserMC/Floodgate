@@ -54,6 +54,14 @@ public class ChannelWrapper implements Channel {
         this.source = channel;
     }
 
+    /** Before the close is handed to the event loop, where its caller is no longer on the stack. */
+    void noteCloseCaller() {
+        Context context = this.context;
+        if (context != null) {
+            context.noteCloseCaller();
+        }
+    }
+
     @Override
     public SocketAddress localAddress() {
         return source.localAddress();
@@ -159,11 +167,13 @@ public class ChannelWrapper implements Channel {
 
     @Override
     public ChannelFuture disconnect() {
+        noteCloseCaller();
         return source.disconnect();
     }
 
     @Override
     public ChannelFuture close() {
+        noteCloseCaller();
         return source.disconnect();
     }
 
@@ -190,11 +200,13 @@ public class ChannelWrapper implements Channel {
 
     @Override
     public ChannelFuture disconnect(ChannelPromise channelPromise) {
+        noteCloseCaller();
         return source.disconnect(channelPromise);
     }
 
     @Override
     public ChannelFuture close(ChannelPromise channelPromise) {
+        noteCloseCaller();
         return source.close(channelPromise);
     }
 

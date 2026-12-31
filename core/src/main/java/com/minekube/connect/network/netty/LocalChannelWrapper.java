@@ -54,6 +54,13 @@ public class LocalChannelWrapper extends LocalChannel {
         return wrapper;
     }
 
+    /** Every close ends here, also one that a handler asked its own context for. */
+    @Override
+    protected void doClose() throws Exception {
+        wrapper.noteCloseCaller();
+        super.doClose();
+    }
+
     @Override
     protected DefaultChannelPipeline newChannelPipeline() {
         if (wrapper != null) {

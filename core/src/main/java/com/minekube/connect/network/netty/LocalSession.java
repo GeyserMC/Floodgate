@@ -284,6 +284,9 @@ public final class LocalSession {
         private final AtomicReference<String> closeInitiator = new AtomicReference<>();
 
         @Getter(lombok.AccessLevel.NONE)
+        private final AtomicReference<String> closeCaller = new AtomicReference<>();
+
+        @Getter(lombok.AccessLevel.NONE)
         private final AtomicBoolean tunnelOpenedAtClose = new AtomicBoolean();
 
         /**
@@ -296,6 +299,25 @@ public final class LocalSession {
                 TunnelConn tunnelConn = this.tunnelConn.get();
                 tunnelOpenedAtClose.set(tunnelConn != null && tunnelConn.opened());
             }
+        }
+
+        /**
+         * Remembers the code that closes the server's end of the channel, called from within that
+         * close. The first one that can be named wins: it is the cause.
+         */
+        void noteCloseCaller() {
+            if (closeCaller.get() == null) {
+                String caller = CloseCaller.describe();
+                if (!caller.isEmpty()) {
+                    closeCaller.compareAndSet(null, caller);
+                }
+            }
+        }
+
+        /** Who closed the server's end, or "unknown". Only meaningful for a local close. */
+        String closeCaller() {
+            String caller = closeCaller.get();
+            return caller != null ? caller : "unknown";
         }
 
         String closeInitiator() {
